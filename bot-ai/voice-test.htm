@@ -1,0 +1,218 @@
+<!doctype html>
+<html>
+  <body style="font-family: sans-serif; max-width: 680px; margin: 40px auto;">
+    <h2>bot-ai Voice &amp; Hearing Test</h2>
+
+    <p>
+      Port: <input id="port" value="8787" size="6" />
+      <button id="connect">Connect</button>
+      STT Lang:
+      <select id="sttLang">
+        <option value="hi-IN" selected>hi-IN (Hindi / Hinglish)</option>
+        <option value="en-IN">en-IN (Indian English)</option>
+        <option value="en-US">en-US (English)</option>
+      </select>
+    </p>
+
+    <p>Mood: <strong id="mood">disconnected</strong></p>
+
+    <p>
+      Voice: <select id="voiceSelect" style="max-width: 340px;"></select>
+      Rate: <input id="rate" type="range" min="0.8" max="1.35" step="0.02" value="1.06" />
+      <span id="rateVal">1.06</span>
+      Pitch: <input id="pitch" type="range" min="0.75" max="1.3" step="0.02" value="1.03" />
+      <span id="pitchVal">1.03</span>
+    </p>
+
+    <button id="mic">Start Hearing (Mic)</button>
+    <button id="stopSpeak">Stop Voice</button>
+    <button id="reset">Reset Session</button>
+
+    <pre id="log" style="background:#111;color:#0f0;padding:12px;min-height:200px;white-space:pre-wrap;"></pre>
+
+    <script>
+      let ws, rec;
+      let speakToken = 0;
+
+      const log = (m) => {
+        const el = document.getElementById("log");
+        el.textContent += m + "\n";
+        el.scrollTop = el.scrollHeight;
+      };
+
+      const setMood = (m) => {
+        document.getElementById("mood").textContent = m;
+      };
+
+      const cleanForSpeech = (text) =>
+        String(text || "")
+          .replace(/```[\s\S]*?```/g, " code block ")
+          .replace(/[#*`_~>-]+/g, " ")
+          .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "")
+          .replace(/\s+/g, " ")
+          .trim();
+
+      const scoreVoice = (v, langPrefix) => {
+        const name = (v.name || "").toLowerCase();
+        const lang = (v.lang || "").toLowerCase();
+        let s = 0;
+        if (name.includes("natural") || name.includes("online")) s += 60;
+        if (name.includes("neural")) s += 50;
+        if (name.includes("google")) s += 40;
+        if (lang.startsWith(langPrefix)) s += 25;
+        if (lang.includes("-in")) s += 15;
+        if (v.localService === false) s += 10;
+        return s;
+      };
+
+      const populateVoices = () => {
+        if (!("speechSynthesis" in window)) return;
+        const voices = window.speechSynthesis.getVoices() || [];
+        if (!voices.length) return;
+
+        const sel = document.getElementById("voiceSelect");
+        const prev = sel.value;
+        const sttLang = document.getElementById("sttLang").value;
+        const prefix = sttLang.slice(0, 2).toLowerCase();
+
+        const sorted = [...voices].sort((a, b) => scoreVoice(b, prefix) - scoreVoice(a, prefix));
+        sel.innerHTML = "";
+        for (const v of sorted) {
+          const opt = document.createElement("option");
+          opt.value = v.name;
+          opt.textContent = `${v.name} (${v.lang})`;
+          sel.appendChild(opt);
+        }
+
+        if (prev && sorted.some((v) => v.name === prev)) {
+          sel.value = prev;
+        } else if (sorted[0]) {
+          sel.value = sorted[0].name;
+        }
+      };
+
+      if ("speechSynthesis" in window) {
+        populateVoices();
+        window.speechSynthesis.onvoiceschanged = populateVoices;
+      }
+
+      document.getElementById("sttLang").onchange = populateVoices;
+      document.getElementById("rate").oninput = (e) => {
+        document.getElementById("rateVal").textContent = e.target.value;
+      };
+      document.getElementById("pitch").oninput = (e) => {
+        document.getElementById("pitchVal").textContent = e.target.value;
+      };
+
+      const stopSpeaking = (sendInterrupt = false) => {
+        speakToken++;
+        if ("speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+        }
+        if (sendInterrupt && ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "interrupt" }));
+        }
+      };
+
+      const speak = (rawText) => {
+        if (!("speechSynthesis" in window)) return;
+        const cleaned = cleanForSpeech(rawText);
+        if (!cleaned) return;
+
+        const sentences = cleaned
+          .replace(/([.!?।])\s+/g, "$1|")
+          .split("|")
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        const token = ++speakToken;
+        window.speechSynthesis.cancel();
+
+        const voices = window.speechSynthesis.getVoices() || [];
+        const selectedName = document.getElementById("voiceSelect").value;
+        const voice = voices.find((v) => v.name === selectedName) || null;
+        const rate = parseFloat(document.getElementById("rate").value) || 1.06;
+        const pitch = parseFloat(document.getElementById("pitch").value) || 1.03;
+
+        // Slight delay avoids Chromium's post-cancel() queue stall
+        setTimeout(() => {
+          if (token !== speakToken) return;
+
+          sentences.forEach((part, idx) => {
+            const u = new SpeechSynthesisUtterance(part);
+            if (voice) u.voice = voice;
+            u.lang = voice?.lang || document.getElementById("sttLang").value;
+            u.rate = rate;
+            u.pitch = pitch;
+
+            if (idx === 0) {
+              u.onstart = () => {
+                if (token === speakToken) setMood("talking");
+              };
+            }
+            if (idx === sentences.length - 1) {
+              u.onend = () => {
+                if (token === speakToken) setMood("idle");
+              };
+            }
+            u.onerror = (err) => {
+              if (token === speakToken) {
+                log("TTS ERR: " + (err?.error || "playback failed"));
+                setMood("idle");
+              }
+            };
+
+            window.speechSynthesis.speak(u);
+          });
+        }, 40);
+      };
+
+      document.getElementById("connect").onclick = () => {
+        const port = document.getElementById("port").value.trim() || "8787";
+        ws = new WebSocket(`ws://localhost:${port}`);
+        ws.onopen = () => log("WS connected");
+        ws.onclose = () => {
+          log("WS disconnected");
+          setMood("disconnected");
+        };
+        ws.onerror = () => log("WS error");
+        ws.onmessage = (e) => {
+          log("IN: " + e.data);
+          const msg = JSON.parse(e.data);
+          if (msg.type === "mood") setMood(msg.mood);
+          if (msg.type === "reply") speak(msg.speechText || msg.text);
+        };
+      };
+
+      document.getElementById("stopSpeak").onclick = () => stopSpeaking(true);
+
+      document.getElementById("reset").onclick = () => {
+        stopSpeaking(false);
+        ws?.send(JSON.stringify({ type: "reset" }));
+      };
+
+      document.getElementById("mic").onclick = () => {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) return alert("SpeechRecognition not supported in this browser");
+
+        stopSpeaking(true);
+        rec = new SR();
+        rec.lang = document.getElementById("sttLang").value;
+        rec.interimResults = false;
+
+        rec.onstart = () => ws?.send(JSON.stringify({ type: "listening", active: true }));
+        rec.onresult = (e) => {
+          const transcript = e.results[0][0].transcript;
+          log("HEARD: " + transcript);
+          ws?.send(JSON.stringify({ type: "user_text", text: transcript }));
+        };
+        rec.onerror = (e) => {
+          log("STT ERR: " + e.error);
+          ws?.send(JSON.stringify({ type: "listening", active: false }));
+        };
+        rec.onend = () => ws?.send(JSON.stringify({ type: "listening", active: false }));
+        rec.start();
+      };
+    </script>
+  </body>
+</html>

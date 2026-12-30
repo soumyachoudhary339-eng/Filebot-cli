@@ -1,0 +1,29 @@
+{
+  "name": "bot-ai",
+  "version": "1.0.0",
+  "description": "",
+  "main": "server.js",
+  "bin": {
+    "quickbot": "src/server.js"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "@langchain/cohere": "^1.1.2",
+    "@langchain/langgraph": "^1.8.1",
+    "@langchain/openai": "^1.9.0",
+    "axios": "^1.22.0",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "langchain": "^1.6.13",
+    "qrcode-terminal": "^0.12.0",
+    "readfile": "^1.0.1",
+    "readline": "^1.3.0",
+    "whatsapp-web.js": "^1.34.8",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  }
+}
